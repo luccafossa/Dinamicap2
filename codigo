@@ -1,13 +1,10 @@
-import com.github.javaparser.StaticJavaParser;
-import com.github.javaparser.ast.CompilationUnit;
-import com.github.javaparser.ast.body.*;
-import com.github.javaparser.ast.expr.MethodCallExpr;
-import com.github.javaparser.ast.stmt.ForEachStmt;
-import com.github.javaparser.ast.visitor.VoidVisitorAdapter;
-
-import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class AnalisadorPadroes {
 
@@ -20,126 +17,95 @@ public class AnalisadorPadroes {
         }
 
         try {
-            File arquivo = new File(args[0]);
-            CompilationUnit cu = StaticJavaParser.parse(arquivo);
+            String codigo = new String(Files.readAllBytes(Paths.get(args[0])));
+            codigo = codigo.replaceAll("//.*|/\\*(.|\\n)*?\\*/", "");
 
-            cu.accept(new SingletonDetector(), null);
-            cu.accept(new TemplateMethodDetector(), null);
-            cu.accept(new ObserverDetector(), null);
+            detectarSingleton(codigo);
+            detectarTemplateMethod(codigo);
+            detectarObserver(codigo);
 
             if (!padraoDetectado) {
                 System.out.println("Nenhum padrão de projeto foi detectado no código recebido.");
             }
 
-        } catch (Exception e) {
-            e.printStackTrace();
+        } catch (IOException e) {
+            System.out.println("Erro ao ler o arquivo: " + e.getMessage());
         }
     }
 
-    private static class SingletonDetector extends VoidVisitorAdapter<Void> {
-        @Override
-        public void visit(ClassOrInterfaceDeclaration n, Void arg) {
-            super.visit(n, arg);
-            if (n.isInterface()) return;
+    private static void detectarSingleton(String codigo) {
+        Matcher mClass = Pattern.compile("class\\s+(\\w+)").matcher(codigo);
+        if (!mClass.find()) return;
+        
+        String className = mClass.group(1);
 
-            String className = n.getNameAsString();
-            boolean hasPrivateConstructor = n.getConstructors().stream().allMatch(ConstructorDeclaration::isPrivate) && !n.getConstructors().isEmpty();
-            boolean hasPrivateStaticField = false;
-            boolean hasPublicStaticMethod = false;
+        boolean temConstrutorPrivado = Pattern.compile("private\\s+" + className + "\\s*\\(").matcher(codigo).find();
+        boolean temInstanciaPrivada = Pattern.compile("private\\s+static\\s+" + className + "\\s+\\w+").matcher(codigo).find();
+        boolean temMetodoAcesso = Pattern.compile("public\\s+static\\s+" + className + "\\s+\\w+\\s*\\(").matcher(codigo).find();
 
-            for (FieldDeclaration f : n.getFields()) {
-                if (f.isPrivate() && f.isStatic() && f.getCommonType().toString().equals(className)) {
-                    hasPrivateStaticField = true;
-                }
-            }
+        if (temConstrutorPrivado && temInstanciaPrivada && temMetodoAcesso) {
+            padraoDetectado = true;
+            System.out.println("[PADRÃO DETECTADO] Singleton");
+            System.out.println("Elementos identificados: A classe possui construtor privado, atributo estático privado do próprio tipo e método estático público retornando esse tipo.");
+            System.out.println("Vantagem neste contexto: Centraliza o controle da classe '" + className + "', garantindo uma instância única em tempo de execução.");
+            System.out.println("Risco/desvantagem neste contexto: A classe '" + className + "' cria um estado global na aplicação, dificultando o isolamento para testes unitários.");
+            System.out.println();
+        }
+    }
 
-            for (MethodDeclaration m : n.getMethods()) {
-                if (m.isPublic() && m.isStatic() && m.getType().toString().equals(className)) {
-                    hasPublicStaticMethod = true;
-                }
-            }
+    private static void detectarTemplateMethod(String codigo) {
+        Matcher mAbsClass = Pattern.compile("abstract\\s+class\\s+(\\w+)").matcher(codigo);
+        if (!mAbsClass.find()) return;
+        
+        String className = mAbsClass.group(1);
 
-            if (hasPrivateConstructor && hasPrivateStaticField && hasPublicStaticMethod) {
+        Matcher mAbstractMethods = Pattern.compile("abstract\\s+(?:protected|public|private)?\\s*\\w+\\s+(\\w+)\\s*\\(").matcher(codigo);
+        List<String> metodosAbstratos = new ArrayList<>();
+        while (mAbstractMethods.find()) {
+            metodosAbstratos.add(mAbstractMethods.group(1));
+        }
+
+        if (metodosAbstratos.isEmpty()) return;
+
+        for (String metodo : metodosAbstratos) {
+            Matcher mChamadas = Pattern.compile("\\b" + metodo + "\\s*\\(").matcher(codigo);
+            int contagem = 0;
+            while (mChamadas.find()) contagem++;
+
+            if (contagem > 1) {
                 padraoDetectado = true;
-                System.out.println("[PADRÃO DETECTADO] Singleton");
-                System.out.println("Elementos identificados: A classe possui um construtor privado, um campo estático privado do seu próprio tipo e um método estático público que retorna esse tipo.");
-                System.out.println("Vantagem neste contexto: Centraliza o controle da classe '" + className + "', garantindo uma única instância para gerenciar seus " + n.getFields().size() + " atributos declarados.");
-                System.out.println("Risco/desvantagem neste contexto: A classe '" + className + "' introduz um estado global, o que pode dificultar testes unitários dos seus " + n.getMethods().size() + " métodos devido ao forte acoplamento.");
+                System.out.println("[PADRÃO DETECTADO] Template Method");
+                System.out.println("Elementos identificados: Classe abstrata com pelo menos um método abstrato que é invocado por outro método concreto dentro da mesma estrutura.");
+                System.out.println("Vantagem neste contexto: Define um esqueleto fixo na classe '" + className + "', delegando apenas as etapas variáveis para as subclasses implementarem.");
+                System.out.println("Risco/desvantagem neste contexto: As subclasses da classe '" + className + "' ficam fortemente acopladas à estrutura do algoritmo base, reduzindo a flexibilidade de alterá-lo dinamicamente.");
                 System.out.println();
+                return; 
             }
         }
     }
 
-    private static class TemplateMethodDetector extends VoidVisitorAdapter<Void> {
-        @Override
-        public void visit(ClassOrInterfaceDeclaration n, Void arg) {
-            super.visit(n, arg);
-            if (!n.isAbstract()) return;
+    private static void detectarObserver(String codigo) {
+        Matcher mList = Pattern.compile("(?:List|Set|Collection)\\s*<\\s*\\w+\\s*>\\s+(\\w+)").matcher(codigo);
+        if (!mList.find()) return;
+        
+        String nomeLista = mList.group(1);
 
-            List<String> abstractMethods = new ArrayList<>();
-            for (MethodDeclaration m : n.getMethods()) {
-                if (m.isAbstract()) abstractMethods.add(m.getNameAsString());
-            }
+        Matcher mFor = Pattern.compile("for\\s*\\(\\s*\\w+\\s+(\\w+)\\s*:\\s*" + nomeLista + "\\s*\\)").matcher(codigo);
+        if (!mFor.find()) return;
+        
+        String variavelItem = mFor.group(1);
 
-            if (abstractMethods.isEmpty()) return;
+        Matcher mDelegacao = Pattern.compile(variavelItem + "\\s*\\.\\s*\\w+\\s*\\(").matcher(codigo);
+        if (mDelegacao.find()) {
+            Matcher mClass = Pattern.compile("class\\s+(\\w+)").matcher(codigo);
+            String className = mClass.find() ? mClass.group(1) : "Analisada";
 
-            for (MethodDeclaration m : n.getMethods()) {
-                if (!m.isAbstract()) {
-                    boolean callsAbstractMethod = m.findAll(MethodCallExpr.class).stream()
-                            .anyMatch(call -> abstractMethods.contains(call.getNameAsString()));
-
-                    if (callsAbstractMethod) {
-                        padraoDetectado = true;
-                        System.out.println("[PADRÃO DETECTADO] Template Method");
-                        System.out.println("Elementos identificados: A classe abstrata possui um método concreto que invoca um ou mais métodos abstratos declarados na mesma classe.");
-                        System.out.println("Vantagem neste contexto: O método '" + m.getNameAsString() + "()' define um esqueleto de algoritmo fixo, forçando as subclasses a implementar as " + abstractMethods.size() + " etapas abstratas específicas.");
-                        System.out.println("Risco/desvantagem neste contexto: O design da classe '" + n.getNameAsString() + "' perde flexibilidade, pois a estrutura do método '" + m.getNameAsString() + "()' não pode ser alterada pelas subclasses dinamicamente.");
-                        System.out.println();
-                        return;
-                    }
-                }
-            }
-        }
-    }
-
-    private static class ObserverDetector extends VoidVisitorAdapter<Void> {
-        @Override
-        public void visit(ClassOrInterfaceDeclaration n, Void arg) {
-            super.visit(n, arg);
-            if (n.isInterface()) return;
-
-            List<String> collectionFields = new ArrayList<>();
-            for (FieldDeclaration f : n.getFields()) {
-                String type = f.getCommonType().toString();
-                if (type.startsWith("List<") || type.startsWith("Collection<") || type.startsWith("Set<")) {
-                    collectionFields.add(f.getVariables().get(0).getNameAsString());
-                }
-            }
-
-            if (collectionFields.isEmpty()) return;
-
-            for (MethodDeclaration m : n.getMethods()) {
-                for (ForEachStmt loop : m.findAll(ForEachStmt.class)) {
-                    String iterableName = loop.getIterable().toString();
-                    
-                    if (collectionFields.contains(iterableName)) {
-                        String loopVarName = loop.getVariable().getVariables().get(0).getNameAsString();
-                        
-                        boolean delegatesToItem = loop.findAll(MethodCallExpr.class).stream()
-                                .anyMatch(call -> call.getScope().isPresent() && call.getScope().get().toString().equals(loopVarName));
-
-                        if (delegatesToItem) {
-                            padraoDetectado = true;
-                            System.out.println("[PADRÃO DETECTADO] Observer");
-                            System.out.println("Elementos identificados: A classe mantém uma coleção de objetos e possui um loop que itera sobre esta coleção delegando chamadas de método para cada elemento.");
-                            System.out.println("Vantagem neste contexto: A classe '" + n.getNameAsString() + "' consegue notificar múltiplos observadores na lista '" + iterableName + "' sem conhecer suas implementações concretas.");
-                            System.out.println("Risco/desvantagem neste contexto: Se a notificação disparada no método '" + m.getNameAsString() + "()' for síncrona e a coleção for grande, pode causar gargalos de desempenho na classe '" + n.getNameAsString() + "'.");
-                            System.out.println();
-                            return;
-                        }
-                    }
-                }
-            }
+            padraoDetectado = true;
+            System.out.println("[PADRÃO DETECTADO] Observer");
+            System.out.println("Elementos identificados: A classe mantém uma coleção e possui um laço de repetição que itera sobre ela, acionando um método em cada item.");
+            System.out.println("Vantagem neste contexto: A classe '" + className + "' pode notificar dinamicamente todos os elementos da coleção '" + nomeLista + "' sem conhecer seus tipos concretos.");
+            System.out.println("Risco/desvantagem neste contexto: Se a notificação aos itens da lista '" + nomeLista + "' for muito demorada, travará o processamento da classe notificadora.");
+            System.out.println();
         }
     }
 }
